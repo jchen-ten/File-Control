@@ -10,6 +10,7 @@ A versatile file management application with two main functions:
 2. **CSV Converter** — converts files between multiple formats:
    - Convert **to CSV** from: Excel (.xlsx, .xls), JSON, Text/TSV, LibreOffice (.ods)
    - Convert **from CSV** to: Excel (.xlsx), PDF
+   - Convert **Outlook messages** (.msg) to PDF in File Control format conversion
 
 ## How it works
 
@@ -80,11 +81,12 @@ before creating the zip(s).
 For the **CSV Converter** to work with all formats, install optional dependencies:
 
 ```powershell
-pip install openpyxl reportlab
+pip install openpyxl reportlab extract-msg
 ```
 
 - **openpyxl**: Required for Excel (.xlsx) conversion support
 - **reportlab**: Required for PDF conversion support
+- **extract-msg**: Required for Outlook .msg to PDF conversion in File Control
 
 Without these, CSV Converter will show an error when attempting to use unsupported formats.
 

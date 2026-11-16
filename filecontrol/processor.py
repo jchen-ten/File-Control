@@ -30,6 +30,13 @@ def default_output_dir(input_path: str | Path) -> Path:
     return input_path.parent / f"{base_name}_NEW"
 
 
+def resolve_output_dir(input_path: str | Path, output_path: str | Path | None = None) -> Path:
+    """Resolve the destination directory, using the default sibling folder when none is supplied."""
+    if output_path is None or str(output_path).strip() == "":
+        return default_output_dir(input_path)
+    return Path(output_path).expanduser()
+
+
 @dataclass
 class Summary:
     """Result of a complete processing run."""
