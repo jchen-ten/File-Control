@@ -23,8 +23,13 @@ class CSVConverter:
         ".csv": "CSV File",
         ".xlsx": "Excel Workbook",
         ".xls": "Excel 97-2003 Workbook",
+        ".xlsm": "Excel Macro-Enabled Workbook",
+        ".xlsb": "Excel Binary Workbook",
+        ".xltx": "Excel Template",
+        ".xltm": "Macro-Enabled Excel Template",
+        ".xlt": "Legacy Excel Template",
         ".json": "JSON File",
-        ".txt": "Text File (tab/comma-delimited)",
+        ".txt": "Text File (comma/tab-delimited)",
         ".tsv": "Tab-Separated Values",
         ".ods": "LibreOffice Spreadsheet",
         ".pdf": "PDF Document",
@@ -33,6 +38,15 @@ class CSVConverter:
     SUPPORTED_OUTPUT_FORMATS = {
         ".csv": "CSV File",
         ".xlsx": "Excel Workbook",
+        ".xls": "Excel 97-2003 Workbook",
+        ".xlsm": "Excel Macro-Enabled Workbook",
+        ".xlsb": "Excel Binary Workbook",
+        ".xltx": "Excel Template",
+        ".xltm": "Macro-Enabled Excel Template",
+        ".xlt": "Legacy Excel Template",
+        ".tsv": "Tab-Separated Values",
+        ".txt": "Text File (comma/tab-delimited)",
+        ".ods": "LibreOffice Spreadsheet",
         ".json": "JSON File",
         ".pdf": "PDF File",
     }
@@ -81,8 +95,8 @@ class CSVConverter:
             if file_ext == ".csv":
                 # If already CSV, just copy
                 self._copy_file(input_file, output_file)
-            elif file_ext in (".xlsx", ".xls", ".ods"):
-                self._excel_to_csv(input_file, output_file)
+            elif file_ext in (".xlsx", ".xls", ".xlsm", ".xlsb", ".xltx", ".xltm", ".xlt", ".ods"):
+                self._sheet_to_csv(input_file, output_file)
             elif file_ext == ".pdf":
                 self._pdf_to_csv(input_file, output_file)
             elif file_ext == ".json":
@@ -138,8 +152,11 @@ class CSVConverter:
             if output_format == ".csv":
                 # If already CSV, just copy
                 self._copy_file(csv_file, output_file)
-            elif output_format == ".xlsx":
-                self._csv_to_excel(csv_file, output_file)
+            elif output_format in (
+                ".xlsx", ".xls", ".xlsm", ".xlsb", ".xltx", ".xltm", ".xlt", ".ods",
+                ".tsv", ".txt",
+            ):
+                self._csv_to_sheet(csv_file, output_format, output_file)
             elif output_format == ".json":
                 self._csv_to_json(csv_file, output_file)
             elif output_format == ".pdf":
@@ -162,27 +179,121 @@ class CSVConverter:
         import shutil
         shutil.copy2(src, dst)
 
-    def _excel_to_csv(self, excel_file: str, csv_file: str) -> None:
-        """Convert Excel file to CSV using openpyxl."""
-        try:
-            import openpyxl
-        except ImportError:
+    def _sheet_to_csv(self, sheet_file: str, csv_file: str) -> None:
+        """Convert spreadsheet formats to CSV, preferring openpyxl for modern Excel files."""
+        source_suffix = Path(sheet_file).suffix.lower()
+
+        if source_suffix in (".xlsx", ".xlsm", ".xltx", ".xltm"):
+            try:
+                import openpyxl
+            except ImportError:
+                openpyxl = None
+
+            if openpyxl is not None:
+                workbook = openpyxl.load_workbook(sheet_file, data_only=True, read_only=True)
+                try:
+                    worksheet = workbook.active
+                    if worksheet is None:
+                        raise CSVConversionError("Spreadsheet has no active worksheet")
+                    with open(csv_file, "w", newline="", encoding="utf-8") as f:
+                        writer = csv.writer(f)
+                        for row in worksheet.iter_rows(values_only=True):
+                            writer.writerow(row)
+                    return
+                finally:
+                    workbook.close()
+
+        self._libreoffice_convert(sheet_file, ".csv", csv_file)
+
+    def _csv_to_sheet(self, csv_file: str, output_format: str, output_file: str) -> None:
+        """Convert CSV data to spreadsheet formats."""
+        if output_format in (".tsv", ".txt"):
+            delimiter = "\t" if output_format == ".tsv" else ","
+            with open(csv_file, "r", encoding="utf-8-sig", newline="") as src:
+                rows = list(csv.reader(src))
+            with open(output_file, "w", encoding="utf-8", newline="") as dst:
+                writer = csv.writer(dst, delimiter=delimiter)
+                writer.writerows(rows)
+            return
+
+        if output_format in (".xlsx", ".xlsm", ".xltx", ".xltm"):
+            try:
+                import openpyxl
+            except ImportError as exc:
+                raise CSVConversionError(
+                    "openpyxl library required for Excel support. Install it with: pip install openpyxl"
+                ) from exc
+
+            workbook = openpyxl.Workbook()
+            ws = workbook.active
+            if ws is None:
+                workbook.close()
+                raise CSVConversionError("Could not create Excel worksheet")
+
+            for row in data:
+                ws.append(row)
+
+            workbook.save(output_file)
+            workbook.close()
+            return
+
+        self._libreoffice_convert(csv_file, output_format, output_file)
+
+    def _libreoffice_convert(self, source_file: str, target_format: str, output_file: str) -> None:
+        """Convert between spreadsheet formats using LibreOffice headless mode."""
+        from .converter import find_soffice
+
+        soffice = find_soffice()
+        if not soffice:
             raise CSVConversionError(
-                "openpyxl library required for Excel support. "
-                "Install it with: pip install openpyxl"
+                "LibreOffice is required for this spreadsheet format. "
+                "Install LibreOffice and ensure soffice is on PATH or in a standard Program Files location."
             )
-        
-        try:
-            wb = openpyxl.load_workbook(excel_file, data_only=True)
-            ws = wb.active
-            
-            with open(csv_file, "w", newline="", encoding="utf-8") as f:
-                writer = csv.writer(f)
-                for row in ws.iter_rows(values_only=True):
-                    writer.writerow(row)
-        finally:
-            if "wb" in locals():
-                wb.close()
+
+        import shutil
+        import subprocess
+        import tempfile
+
+        target_format = target_format.lower()
+        source_path = Path(source_file)
+
+        filter_names = {
+            ".csv": "Text - txt - csv (StarCalc):44,34,76,1,,0,false,true,true,false",
+            ".xls": "MS Excel 97",
+            ".xlsb": "Calc MS Excel 2007 Binary",
+            ".ods": "calc8",
+            ".xlt": "MS Excel 97 Vorlage",
+            ".xltx": "Calc MS Excel 2007 XML Template",
+            ".xltm": "Calc MS Excel 2007 VBA XML Template",
+        }
+
+        with tempfile.TemporaryDirectory(prefix="csv_converter_") as temp_dir:
+            command = [
+                soffice,
+                "--headless",
+                "--convert-to",
+                f"{target_format.lstrip('.')}:{filter_names[target_format]}" if target_format in filter_names else target_format.lstrip('.'),
+                "--outdir",
+                temp_dir,
+                str(source_path),
+            ]
+            try:
+                completed = subprocess.run(command, capture_output=True, text=True, timeout=120, check=False)
+            except (OSError, subprocess.TimeoutExpired) as exc:
+                raise CSVConversionError(f"LibreOffice conversion failed: {exc}") from exc
+
+            if completed.returncode != 0:
+                detail = (completed.stderr or completed.stdout).strip()
+                raise CSVConversionError(f"LibreOffice conversion failed{': ' + detail if detail else ''}")
+
+            converted_candidates = list(Path(temp_dir).glob("*"))
+            if target_format == ".csv":
+                converted_candidates = [p for p in converted_candidates if p.suffix.lower() == ".csv"]
+
+            if not converted_candidates:
+                raise CSVConversionError("LibreOffice did not create the converted output")
+
+            shutil.move(str(converted_candidates[0]), output_file)
 
     def _json_to_csv(self, json_file: str, csv_file: str) -> None:
         """Convert JSON file to CSV."""
@@ -375,11 +486,6 @@ class CSVConverter:
                     tables = page.find_tables()
                     position = 0
 
-                    for table_index, table in enumerate(tables):
-                        if table_index > 0:
-                            continue
-                    
-                    position = 0
                     for table in sorted(tables, key=lambda item: item.bbox[1]):
                         table_top = table.bbox[1]
                         table_bottom = table.bbox[3]

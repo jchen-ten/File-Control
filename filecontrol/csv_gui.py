@@ -150,9 +150,19 @@ class CSVConverterApp:
     def _pick_file(self) -> None:
         if self.conversion_type_var.get() == "to_csv":
             filetypes = [
-                ("All supported", ("*.csv", "*.xlsx", "*.xls", "*.json", "*.txt", "*.tsv", "*.ods", "*.pdf")),
+                (
+                    "All supported",
+                    (
+                        "*.csv", "*.xlsx", "*.xls", "*.xlsm", "*.xlsb",
+                        "*.xltx", "*.xltm", "*.xlt", "*.ods", "*.tsv",
+                        "*.txt", "*.json", "*.pdf",
+                    ),
+                ),
                 ("CSV files", "*.csv"),
-                ("Excel files", ("*.xlsx", "*.xls")),
+                (
+                    "Spreadsheet files",
+                    ("*.xlsx", "*.xls", "*.xlsm", "*.xlsb", "*.xltx", "*.xltm", "*.xlt", "*.ods", "*.tsv", "*.txt"),
+                ),
                 ("PDF files", "*.pdf"),
                 ("JSON files", "*.json"),
                 ("Text files", ("*.txt", "*.tsv")),

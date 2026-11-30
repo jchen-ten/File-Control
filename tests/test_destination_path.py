@@ -129,6 +129,31 @@ class DestinationPathTests(unittest.TestCase):
             self.assertIn("CSV Data Report", text)
             self.assertIn("Concrete", text)
 
+    def test_supported_sheet_format_allowlists_include_requested_formats(self) -> None:
+        from filecontrol.csv_converter import CSVConverter
+
+        required_sheets = {
+            ".tsv", ".xlsx", ".xls", ".xlsm", ".xlsb",
+            ".xltx", ".xltm", ".xlt", ".ods", ".txt",
+        }
+        self.assertTrue(required_sheets.issubset(set(CSVConverter.SUPPORTED_INPUT_FORMATS)))
+        self.assertTrue(required_sheets.issubset(set(CSVConverter.SUPPORTED_OUTPUT_FORMATS)))
+
+    def test_csv_to_tsv_and_txt(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            csv_path = root / "sample.csv"
+            csv_path.write_text("Name,Value\nAlpha,123\n", encoding="utf-8")
+
+            from filecontrol.csv_converter import CSVConverter
+
+            converter = CSVConverter()
+            tsv_path = converter.convert_csv_to_format(str(csv_path), ".tsv")
+            txt_path = converter.convert_csv_to_format(str(csv_path), ".txt")
+
+            self.assertEqual(Path(tsv_path).read_text(encoding="utf-8"), "Name\tValue\nAlpha\t123\n")
+            self.assertEqual(Path(txt_path).read_text(encoding="utf-8"), "Name,Value\nAlpha,123\n")
+
 
 if __name__ == "__main__":
     unittest.main()
