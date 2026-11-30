@@ -16,8 +16,9 @@
     "xls"
   ],
   "max_file_size_mb": 50.0,
-  "max_zip_size_mb": 3000.0,
+  "max_zip_size_mb": 2500.0,
   "recurse_zips": true,
   "convert_unsupported": true,
+  "compress_oversized_pdfs": true,
   "archive_prefix": "archive"
 }

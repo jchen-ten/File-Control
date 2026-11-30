@@ -92,7 +92,7 @@ def _classify(path: Path, rel_path: PurePosixPath, config: Config) -> FileEntry:
     # A conversion is only offered if the format is the only problem.
     convert_to = ""
     if config.convert_unsupported and not format_ok and size_ok and not is_junk:
-        convert_to = target_for(ext, allowed_exts)
+        convert_to = target_for(path.name, allowed_exts)
 
     return FileEntry(
         source_path=path,

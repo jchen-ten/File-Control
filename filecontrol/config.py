@@ -31,9 +31,10 @@ DEFAULT_CONFIG = {
         "csv", "png", "jpg", "jpeg", "xlsx", "xls",
     ],
     "max_file_size_mb": 50,
-    "max_zip_size_mb": 3000,
+    "max_zip_size_mb": 2500,
     "recurse_zips": True,
     "convert_unsupported": True,
+    "compress_oversized_pdfs": True,
     "archive_prefix": "archive",
 }
 
@@ -49,6 +50,7 @@ class Config:
     max_zip_size_mb: float = DEFAULT_CONFIG["max_zip_size_mb"]
     recurse_zips: bool = DEFAULT_CONFIG["recurse_zips"]
     convert_unsupported: bool = DEFAULT_CONFIG["convert_unsupported"]
+    compress_oversized_pdfs: bool = DEFAULT_CONFIG["compress_oversized_pdfs"]
     archive_prefix: str = DEFAULT_CONFIG["archive_prefix"]
 
     @property
@@ -73,6 +75,7 @@ class Config:
             "max_zip_size_mb": self.max_zip_size_mb,
             "recurse_zips": self.recurse_zips,
             "convert_unsupported": self.convert_unsupported,
+            "compress_oversized_pdfs": self.compress_oversized_pdfs,
             "archive_prefix": self.archive_prefix,
         }
 
@@ -93,6 +96,9 @@ def load_config(path: str | Path) -> Config:
         max_zip_size_mb=float(data.get("max_zip_size_mb", DEFAULT_CONFIG["max_zip_size_mb"])),
         recurse_zips=bool(data.get("recurse_zips", DEFAULT_CONFIG["recurse_zips"])),
         convert_unsupported=bool(data.get("convert_unsupported", DEFAULT_CONFIG["convert_unsupported"])),
+        compress_oversized_pdfs=bool(
+            data.get("compress_oversized_pdfs", DEFAULT_CONFIG["compress_oversized_pdfs"])
+        ),
         archive_prefix=str(data.get("archive_prefix", DEFAULT_CONFIG["archive_prefix"])),
     )
 

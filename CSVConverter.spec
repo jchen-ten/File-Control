@@ -1,12 +1,17 @@
 # -*- mode: python ; coding: utf-8 -*-
+from PyInstaller.utils.hooks import collect_submodules
+
+hiddenimports = ['pypdf', 'openpyxl', 'reportlab', 'extract_msg', 'pdfplumber']
+hiddenimports += collect_submodules('openpyxl')
+hiddenimports += collect_submodules('pdfplumber')
 
 
 a = Analysis(
     ['csv_main.py'],
     pathex=[],
     binaries=[],
-    datas=[],
-    hiddenimports=[],
+    datas=[('config.json', '.')],
+    hiddenimports=hiddenimports,
     hookspath=[],
     hooksconfig={},
     runtime_hooks=[],

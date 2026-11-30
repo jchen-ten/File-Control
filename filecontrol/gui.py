@@ -46,6 +46,7 @@ class FileControlApp:
         self.prefix_var = StringVar(value=self.config.archive_prefix)
         self.recurse_var = BooleanVar(value=self.config.recurse_zips)
         self.convert_var = BooleanVar(value=self.config.convert_unsupported)
+        self.compress_pdf_var = BooleanVar(value=self.config.compress_oversized_pdfs)
 
         self._build_ui()
         self.root.after(100, self._drain_log)
@@ -98,8 +99,14 @@ class FileControlApp:
             variable=self.convert_var,
         ).grid(row=3, column=0, columnspan=4, sticky="w", padx=6, pady=4)
 
+        ttk.Checkbutton(
+            params,
+            text="Compress oversized PDF files to fit max file size",
+            variable=self.compress_pdf_var,
+        ).grid(row=4, column=0, columnspan=4, sticky="w", padx=6, pady=4)
+
         ttk.Button(params, text="Save configuration", command=self._save_config).grid(
-            row=4, column=0, columnspan=4, sticky="w", padx=6, pady=(8, 2)
+            row=5, column=0, columnspan=4, sticky="w", padx=6, pady=(8, 2)
         )
 
         actions = ttk.Frame(main)
@@ -171,6 +178,7 @@ class FileControlApp:
             max_zip_size_mb=float(self.max_zip_var.get()),
             recurse_zips=self.recurse_var.get(),
             convert_unsupported=self.convert_var.get(),
+            compress_oversized_pdfs=self.compress_pdf_var.get(),
             archive_prefix=self.prefix_var.get().strip() or "archive",
         )
 

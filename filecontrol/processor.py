@@ -12,6 +12,7 @@ from typing import Callable
 
 from .config import Config
 from .converter import conversion_available, convert_file
+from .ext import available_pdf_compression_backends, compress_pdf_under_size
 from .longpath import long_path, remove_tree
 from .packer import pack
 from .scanner import FileEntry, safe_extract, scan
@@ -145,6 +146,18 @@ class ProcessSession:
             raise ValueError("The input must be a folder or a .zip file")
 
         self.log("Analyzing files...")
+        if self.config.compress_oversized_pdfs:
+            backends = available_pdf_compression_backends()
+            if backends:
+                self.log(f"PDF oversize compression enabled (backend: {', '.join(backends)}).")
+            else:
+                self.log(
+                    "PDF oversize compression enabled, but no backend available "
+                    "(Ghostscript or pypdf). Oversized PDFs will be rejected."
+                )
+        else:
+            self.log("PDF oversize compression disabled.")
+
         entries = list(scan(root, self._tmp, self.config, self.log))
         self.summary.total_files = len(entries)
 
@@ -158,6 +171,16 @@ class ProcessSession:
                 converted = _try_convert(entry, convert_dir, self.config, self.log)
                 if converted is not None:
                     entry = converted
+
+            if not entry.allowed:
+                skip_reason = _pdf_compression_skip_reason(entry, self.config)
+                if skip_reason is not None:
+                    self.log(f"Skipping PDF compression for {entry.rel_path}: {skip_reason}")
+
+            if not entry.allowed and _can_try_pdf_compression(entry, self.config):
+                compressed = _try_compress_pdf(entry, convert_dir, self.config, self.log)
+                if compressed is not None:
+                    entry = compressed
 
             if entry.allowed:
                 self.accepted.append(entry)
@@ -248,6 +271,83 @@ def _try_convert(
         size=new_size,
         allowed=True,
         reason=f"converted from .{source_ext}",
+    )
+
+
+def _can_try_pdf_compression(entry: FileEntry, config: Config) -> bool:
+    """Return True when a rejected entry is an oversized PDF we can try to shrink."""
+    if not config.compress_oversized_pdfs:
+        return False
+
+    ext = PurePosixPath(entry.rel_path).suffix.lower()
+    if ext != ".pdf":
+        return False
+
+    # Keep behavior predictable: only try to repair size-only rejections for
+    # formats that are otherwise allowed.
+    allowed_exts = config.normalized_extensions
+    if allowed_exts and "pdf" not in allowed_exts:
+        return False
+
+    return entry.size > config.max_file_size
+
+
+def _pdf_compression_skip_reason(entry: FileEntry, config: Config) -> str | None:
+    """Return a human-readable reason when oversized PDF compression is skipped."""
+    ext = PurePosixPath(entry.rel_path).suffix.lower()
+    if ext != ".pdf":
+        return None
+    if entry.size <= config.max_file_size:
+        return None
+    if not config.compress_oversized_pdfs:
+        return "feature disabled in settings"
+    allowed_exts = config.normalized_extensions
+    if allowed_exts and "pdf" not in allowed_exts:
+        return "PDF format is not in allowed formats"
+    return None
+
+
+def _try_compress_pdf(
+    entry: FileEntry,
+    convert_dir: Path,
+    config: Config,
+    log: Logger,
+) -> FileEntry | None:
+    """Try to compress an oversized PDF below the configured max file size."""
+    if not convert_dir.exists():
+        convert_dir.mkdir(parents=True, exist_ok=True)
+
+    output_path = convert_dir / f"{PurePosixPath(entry.rel_path).stem}_compressed.pdf"
+    log(
+        f"Trying PDF compression: {entry.rel_path} "
+        f"({entry.size / (1024 * 1024):.1f} MB -> <= {config.max_file_size_mb:.1f} MB)"
+    )
+    try:
+        compressed_path, under_limit = compress_pdf_under_size(
+            source_pdf=entry.source_path,
+            output_pdf=output_path,
+            max_size_mb=config.max_file_size_mb,
+            log=log,
+        )
+    except Exception as exc:
+        log(
+            "  ! PDF compression failed "
+            f"({exc}) - install Ghostscript or rebuild with pypdf included."
+        )
+        return None
+
+    new_size = compressed_path.stat().st_size
+    if not under_limit or new_size > config.max_file_size:
+        log(f"  ! Compressed PDF still too large ({new_size / (1024 * 1024):.1f} MB), rejected")
+        return None
+
+    log(f"  -> PDF compressed successfully ({new_size / (1024 * 1024):.1f} MB)")
+    return FileEntry(
+        source_path=compressed_path,
+        rel_path=entry.rel_path,
+        size=new_size,
+        allowed=True,
+        reason="compressed oversized PDF",
     )
 
 

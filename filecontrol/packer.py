@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import hashlib
 import shutil
+import tempfile
 import zipfile
 from pathlib import Path, PurePosixPath
 from typing import Callable, Sequence
@@ -17,6 +19,13 @@ Logger = Callable[[str], None]
 # into memory.
 _CHUNK = 1024 * 1024
 
+# Windows Explorer's built-in zip reader silently enumerates ZERO items when
+# any contained path exceeds the legacy MAX_PATH limit (260 characters), making
+# the whole archive appear empty/invalid even though it is perfectly valid.
+# We keep every archive-internal path at or below this to stay openable in
+# Explorer; other tools (7-Zip, Python, .NET) are unaffected.
+_MAX_ARCNAME = 255
+
 # Already-compressed formats: recompressing them is slow for a negligible gain.
 # We store them as-is (ZIP_STORED) to greatly speed up archiving.
 _ALREADY_COMPRESSED = {
@@ -30,6 +39,40 @@ _ALREADY_COMPRESSED = {
 def _compress_type_for(rel_path: PurePosixPath) -> int:
     ext = PurePosixPath(rel_path).suffix.lstrip(".").lower()
     return zipfile.ZIP_STORED if ext in _ALREADY_COMPRESSED else zipfile.ZIP_DEFLATED
+
+
+def _arcname_for(rel_path: PurePosixPath, used: set[str]) -> str:
+    """Archive-internal name for an entry, shortened if it would break Explorer.
+
+    If the relative path is at or below the Explorer limit it is used as-is.
+    Otherwise it is shortened while preserving the top-level folder (for
+    grouping), the file extension, and uniqueness (via a short hash of the
+    original path).
+    """
+    name = str(rel_path)
+    if len(name) <= _MAX_ARCNAME and name not in used:
+        used.add(name)
+        return name
+
+    posix = PurePosixPath(rel_path)
+    suffix = posix.suffix
+    stem = posix.name[: len(posix.name) - len(suffix)] or "file"
+    top = f"{posix.parts[0]}/" if len(posix.parts) > 1 else ""
+    marker = f"[{hashlib.sha1(name.encode('utf-8')).hexdigest()[:8]}]"
+
+    candidate = f"{top}{marker}_{stem}{suffix}"
+    if len(candidate) > _MAX_ARCNAME:
+        overflow = len(candidate) - _MAX_ARCNAME
+        stem = stem[: max(1, len(stem) - overflow)]
+        candidate = f"{top}{marker}_{stem}{suffix}"
+
+    base = candidate
+    counter = 1
+    while candidate in used:
+        candidate = f"{top}{marker}_{counter}_{stem}{suffix}"
+        counter += 1
+    used.add(candidate)
+    return candidate
 
 
 def pack(
@@ -54,33 +97,66 @@ def pack(
     part = 1
     current_size = 0
     current_zip: zipfile.ZipFile | None = None
+    current_final: Path | None = None
+    current_temp: Path | None = None
 
-    def open_new() -> zipfile.ZipFile:
-        nonlocal part, current_size
-        name = archives_dir / f"{config.archive_prefix}_{part:03d}.zip"
-        log(f"Creating archive: {name.name}")
-        handle = zipfile.ZipFile(long_path(name), "w", zipfile.ZIP_DEFLATED, allowZip64=True)
-        created.append(name)
+    def open_new() -> None:
+        nonlocal part, current_size, current_zip, current_final, current_temp
+        current_final = archives_dir / f"{config.archive_prefix}_{part:03d}.zip"
+        current_temp = archives_dir / f".{config.archive_prefix}_{part:03d}.zip.tmp"
+        if current_temp.exists():
+            current_temp.unlink()
+
+        log(f"Creating archive: {current_final.name}")
+        current_zip = zipfile.ZipFile(long_path(current_temp), "w", zipfile.ZIP_DEFLATED, allowZip64=True)
         current_size = 0
-        return handle
+
+    def finalize_current() -> None:
+        nonlocal current_zip, current_final, current_temp
+        if current_zip is None or current_final is None or current_temp is None:
+            return
+
+        try:
+            current_zip.close()
+        finally:
+            if current_temp.exists():
+                current_temp.replace(current_final)
+            created.append(current_final)
+            current_zip = None
+            current_final = None
+            current_temp = None
 
     total = len(entries)
-    current_zip = open_new()
+    used_arcnames: set[str] = set()
+    open_new()
     try:
         for index, entry in enumerate(entries, 1):
             if current_size > 0 and current_size + entry.size > config.max_zip_size:
-                current_zip.close()
+                finalize_current()
                 part += 1
-                current_zip = open_new()
+                open_new()
 
+            arcname = _arcname_for(entry.rel_path, used_arcnames)
             log(f"  Adding ({index}/{total}): {entry.rel_path} ({entry.size / (1024 * 1024):.1f} MB)")
-            info = zipfile.ZipInfo(str(entry.rel_path))
+            if arcname != str(entry.rel_path):
+                log(f"    Shortened long path for Windows Explorer compatibility: {arcname}")
+            info = zipfile.ZipInfo(arcname)
             info.compress_type = _compress_type_for(entry.rel_path)
             with open(long_path(entry.source_path), "rb") as source, current_zip.open(info, "w") as dest:
                 shutil.copyfileobj(source, dest, _CHUNK)
             current_size += entry.size
-    finally:
+    except Exception:
         if current_zip is not None:
-            current_zip.close()
+            try:
+                current_zip.close()
+            except OSError:
+                pass
+        if current_temp is not None and current_temp.exists():
+            current_temp.unlink()
+        if current_final is not None and current_final.exists():
+            current_final.unlink()
+        raise
+    else:
+        finalize_current()
 
     return created

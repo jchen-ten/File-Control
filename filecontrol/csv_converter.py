@@ -27,6 +27,7 @@ class CSVConverter:
         ".txt": "Text File (tab/comma-delimited)",
         ".tsv": "Tab-Separated Values",
         ".ods": "LibreOffice Spreadsheet",
+        ".pdf": "PDF Document",
     }
 
     SUPPORTED_OUTPUT_FORMATS = {
@@ -82,6 +83,8 @@ class CSVConverter:
                 self._copy_file(input_file, output_file)
             elif file_ext in (".xlsx", ".xls", ".ods"):
                 self._excel_to_csv(input_file, output_file)
+            elif file_ext == ".pdf":
+                self._pdf_to_csv(input_file, output_file)
             elif file_ext == ".json":
                 self._json_to_csv(input_file, output_file)
             elif file_ext in (".txt", ".tsv"):
@@ -271,58 +274,152 @@ class CSVConverter:
             json.dump(rows, f, ensure_ascii=False, indent=2)
 
     def _csv_to_pdf(self, csv_file: str, pdf_file: str) -> None:
-        """Convert CSV file to PDF using reportlab."""
+        """Convert CSV data to a readable, paginated PDF table."""
         try:
-            from reportlab.lib import pagesizes
+            from reportlab.lib import colors, pagesizes
             from reportlab.lib.styles import getSampleStyleSheet
             from reportlab.lib.units import inch
-            from reportlab.platypus import SimpleDocTemplate, Table, TableStyle, Paragraph, Spacer
-            from reportlab.lib import colors
-        except ImportError:
+            from reportlab.platypus import (
+                SimpleDocTemplate,
+                Table,
+                TableStyle,
+                Paragraph,
+                Spacer,
+            )
+        except ImportError as exc:
             raise CSVConversionError(
                 "reportlab library required for PDF support. "
                 "Install it with: pip install reportlab"
-            )
-        
-        # Read CSV data
-        data = []
-        with open(csv_file, "r", encoding="utf-8", newline="") as f:
+            ) from exc
+
+        with open(csv_file, "r", encoding="utf-8-sig", newline="") as f:
             reader = csv.reader(f)
             data = list(reader)
-        
+
         if not data:
             raise CSVConversionError("CSV file is empty")
-        
-        # Create PDF
-        doc = SimpleDocTemplate(pdf_file, pagesize=pagesizes.letter)
-        story = []
-        
-        # Add title
+
         styles = getSampleStyleSheet()
-        title = Paragraph("CSV Data Report", styles["Heading1"])
-        story.append(title)
-        story.append(Spacer(1, 0.3 * inch))
-        
-        # Create table
-        table = Table(data, repeatRows=1)
-        table.setStyle(
-            TableStyle(
-                [
-                    ("BACKGROUND", (0, 0), (-1, 0), colors.grey),
-                    ("TEXTCOLOR", (0, 0), (-1, 0), colors.whitesmoke),
-                    ("ALIGN", (0, 0), (-1, -1), "CENTER"),
-                    ("FONTNAME", (0, 0), (-1, 0), "Helvetica-Bold"),
-                    ("FONTSIZE", (0, 0), (-1, 0), 10),
-                    ("BOTTOMPADDING", (0, 0), (-1, 0), 12),
-                    ("BACKGROUND", (0, 1), (-1, -1), colors.beige),
-                    ("GRID", (0, 0), (-1, -1), 1, colors.black),
-                    ("FONTNAME", (0, 1), (-1, -1), "Helvetica"),
-                    ("FONTSIZE", (0, 1), (-1, -1), 9),
-                ]
-            )
+        page_width, page_height = pagesizes.landscape(pagesizes.letter)
+        doc = SimpleDocTemplate(
+            pdf_file,
+            pagesize=(page_width, page_height),
+            rightMargin=36,
+            leftMargin=36,
+            topMargin=36,
+            bottomMargin=36,
         )
-        
-        story.append(table)
-        
-        # Build PDF
+
+        column_count = max((len(row) for row in data), default=0)
+        if column_count == 0:
+            raise CSVConversionError("CSV file has no columns")
+
+        normalized_rows = [row + [""] * (column_count - len(row)) for row in data]
+        usable_width = page_width - 72
+        column_width = usable_width / column_count
+
+        table_data: list[list[Paragraph]] = []
+        for row_index, row in enumerate(normalized_rows):
+            style = styles["Heading4"] if row_index == 0 else styles["BodyText"]
+            table_data.append([
+                Paragraph(str(value).replace("\n", "<br/>"), style)
+                for value in row
+            ])
+
+        table = Table(
+            table_data,
+            repeatRows=1,
+            colWidths=[column_width] * column_count,
+            hAlign="LEFT",
+        )
+        table.setStyle(TableStyle([
+            ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#4472C4")),
+            ("TEXTCOLOR", (0, 0), (-1, 0), colors.white),
+            ("FONTNAME", (0, 0), (-1, 0), "Helvetica-Bold"),
+            ("VALIGN", (0, 0), (-1, -1), "TOP"),
+            ("ALIGN", (0, 0), (-1, -1), "LEFT"),
+            ("FONTNAME", (0, 1), (-1, -1), "Helvetica"),
+            ("FONTSIZE", (0, 0), (-1, -1), 8),
+            ("LEADING", (0, 0), (-1, -1), 10),
+            ("GRID", (0, 0), (-1, -1), 0.5, colors.grey),
+            ("ROWBACKGROUNDS", (0, 1), (-1, -1), [colors.white, colors.HexColor("#D9E2F3")]),
+            ("TOPPADDING", (0, 0), (-1, -1), 4),
+            ("BOTTOMPADDING", (0, 0), (-1, -1), 4),
+            ("LEFTPADDING", (0, 0), (-1, -1), 4),
+            ("RIGHTPADDING", (0, 0), (-1, -1), 4),
+        ]))
+
+        story = [
+            Paragraph("CSV Data Report", styles["Title"]),
+            Spacer(1, 0.2 * inch),
+            table,
+        ]
         doc.build(story)
+
+    def _pdf_to_csv(self, pdf_file: str, csv_file: str) -> None:
+        """Extract PDF text and detected tables into a structured CSV file."""
+        try:
+            import pdfplumber
+        except ImportError as exc:
+            raise CSVConversionError(
+                "pdfplumber library required for PDF support. "
+                "Install it with: pip install pdfplumber"
+            ) from exc
+
+        rows: list[list[str]] = []
+        found_table = False
+
+        try:
+            with pdfplumber.open(pdf_file) as pdf:
+                for page_number, page in enumerate(pdf.pages, start=1):
+                    tables = page.find_tables()
+                    position = 0
+
+                    for table_index, table in enumerate(tables):
+                        if table_index > 0:
+                            continue
+                    
+                    position = 0
+                    for table in sorted(tables, key=lambda item: item.bbox[1]):
+                        table_top = table.bbox[1]
+                        table_bottom = table.bbox[3]
+
+                        if table_top > position:
+                            rows.extend(self._pdf_text_rows(page.crop((0, position, page.width, table_top))))
+
+                        extracted = table.extract()
+                        if extracted:
+                            found_table = True
+                            for row in extracted:
+                                rows.append(["" if value is None else str(value).replace("\n", " ").strip() for value in row])
+
+                        position = max(position, table_bottom)
+
+                    if position < page.height:
+                        rows.extend(self._pdf_text_rows(page.crop((0, position, page.width, page.height))))
+
+                    if page_number < len(pdf.pages):
+                        rows.append([])
+        except CSVConversionError:
+            raise
+        except Exception as exc:
+            raise CSVConversionError(f"Could not read PDF file: {exc}") from exc
+
+        if not rows:
+            raise CSVConversionError("PDF data is empty or contains no extractable text")
+
+        with open(csv_file, "w", newline="", encoding="utf-8") as f:
+            writer = csv.writer(f)
+            writer.writerows(rows)
+
+        if not found_table:
+            self._log("No bordered tables detected; extracted PDF text into single-line rows.")
+
+    def _pdf_text_rows(self, region) -> list[list[str]]:
+        """Convert text outside detected tables into one CSV field per line."""
+        text = region.extract_text(layout=False)
+        if not text:
+            return []
+
+        lines = [line.strip() for line in text.splitlines() if line.strip()]
+        return [[line] for line in lines]
