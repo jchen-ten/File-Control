@@ -11,7 +11,7 @@ from pathlib import Path, PurePosixPath
 from typing import Callable
 
 from .config import Config
-from .converter import conversion_available, convert_file
+from .converter import convert_file, converted_name
 from .ext import available_pdf_compression_backends, compress_pdf_under_size
 from .longpath import long_path, remove_tree
 from .packer import pack
@@ -46,6 +46,7 @@ class Summary:
     accepted_files: int = 0
     rejected_files: int = 0
     converted_files: int = 0
+    compressed_files: int = 0
     accepted_size: int = 0
     rejected_size: int = 0
     archives: list[Path] = field(default_factory=list)
@@ -59,6 +60,7 @@ class Summary:
             f"Files scanned      : {self.total_files}",
             f"Allowed files      : {self.accepted_files} ({self.accepted_size / mb:.1f} MB)",
             f"Converted files    : {self.converted_files}",
+            f"Compressed PDFs    : {self.compressed_files}",
             f"Rejected files     : {self.rejected_files} ({self.rejected_size / mb:.1f} MB)",
             f"Archives created   : {len(self.archives)}",
         ]
@@ -67,8 +69,8 @@ class Summary:
             lines.append(f"  - {archive.name} ({size:.1f} MB)")
         if self.rejected_dir and self.rejected_files:
             lines.append(f"Rejected folder    : {self.rejected_dir}")
-        if self.report_path and self.rejected_files:
-            lines.append(f"Rejects report     : {self.report_path}")
+        if self.report_path:
+            lines.append(f"Report             : {self.report_path}")
         return "\n".join(lines)
 
 
@@ -114,6 +116,7 @@ class ProcessSession:
         self.summary = Summary(rejected_dir=self.rejected_dir)
         self.accepted: list[FileEntry] = []
         self.rejected: list[FileEntry] = []
+        self.transformed: list[FileEntry] = []  # converted and/or compressed, accepted
 
         self._tmp: Path | None = None
         self._analyzed = False
@@ -162,16 +165,23 @@ class ProcessSession:
         self.summary.total_files = len(entries)
 
         convert_dir = self._tmp / "conversions"
-        can_convert = self.config.convert_unsupported and conversion_available()
-        if self.config.convert_unsupported and not conversion_available() and any(e.convert_to for e in entries):
-            self.log("Warning: no conversion engine (LibreOffice) detected, conversions skipped.")
+        convert_enabled = self.config.convert_unsupported
 
-        for entry in entries:
-            if not entry.allowed and entry.convert_to and can_convert:
+        for original in entries:
+            entry = original
+            notes: list[str] = []
+
+            # Step A: convert any format supported by converter.py.
+            if not entry.allowed and entry.convert_to and convert_enabled and not entry.blocked:
                 converted = _try_convert(entry, convert_dir, self.config, self.log)
-                if converted is not None:
+                if converted is None:
+                    notes.append(f"conversion to .{entry.convert_to} failed")
+                else:
                     entry = converted
+                    if not entry.allowed:
+                        notes.append(entry.reason)
 
+            # Step B: compress oversized PDFs (original or freshly converted).
             if not entry.allowed:
                 skip_reason = _pdf_compression_skip_reason(entry, self.config)
                 if skip_reason is not None:
@@ -179,23 +189,35 @@ class ProcessSession:
 
             if not entry.allowed and _can_try_pdf_compression(entry, self.config):
                 compressed = _try_compress_pdf(entry, convert_dir, self.config, self.log)
-                if compressed is not None:
+                if compressed is None:
+                    notes.append("PDF compression could not reach the size limit")
+                else:
                     entry = compressed
 
+            # Step C: route to the zip or to rejected/.
             if entry.allowed:
                 self.accepted.append(entry)
                 self.summary.accepted_files += 1
                 self.summary.accepted_size += entry.size
-                if entry.reason.startswith("converted"):
-                    self.summary.converted_files += 1
+                if entry.actions:
+                    self.transformed.append(entry)
+                    if any(a.startswith("converted") for a in entry.actions):
+                        self.summary.converted_files += 1
+                    if any(a.startswith("compressed") for a in entry.actions):
+                        self.summary.compressed_files += 1
             else:
-                self.rejected.append(entry)
+                # Always reject the ORIGINAL file, with the full history in the reason.
+                if notes:
+                    original.reason = " ; ".join([original.reason, *notes]) if original.reason else " ; ".join(notes)
+                self.rejected.append(original)
                 self.summary.rejected_files += 1
-                self.summary.rejected_size += entry.size
-                _copy_rejected(entry, self.rejected_dir, self.log)
+                self.summary.rejected_size += original.size
+                _copy_rejected(original, self.rejected_dir, self.log)
 
-        if self.rejected:
-            self.summary.report_path = _write_report(self.rejected, self.output_dir, self.log)
+        if self.rejected or self.transformed:
+            self.summary.report_path = _write_report(
+                self.rejected, self.transformed, self.output_dir, self.log
+            )
 
         self._analyzed = True
         self.log("Analysis complete.")
@@ -245,38 +267,51 @@ def _try_convert(
 ) -> FileEntry | None:
     """Try to convert a rejected file into an allowed format.
 
-    Returns a new accepted FileEntry on success, otherwise None.
+    Returns the converted FileEntry (accepted, or rejected if still too large
+    so that a PDF can still be compressed afterwards), or None on failure.
     """
     source_ext = PurePosixPath(entry.rel_path).suffix.lstrip(".").lower()
     log(f"Converting: {entry.rel_path} (.{source_ext} -> .{entry.convert_to})")
-    work_dir = Path(tempfile.mkdtemp(dir=convert_dir)) if convert_dir.exists() else None
-    if work_dir is None:
-        convert_dir.mkdir(parents=True, exist_ok=True)
-        work_dir = Path(tempfile.mkdtemp(dir=convert_dir))
+    convert_dir.mkdir(parents=True, exist_ok=True)
+    work_dir = Path(tempfile.mkdtemp(dir=convert_dir))
 
-    converted_path = convert_file(entry.source_path, entry.convert_to, work_dir, log)
+    try:
+        converted_path = convert_file(entry.source_path, entry.convert_to, work_dir, log)
+    except Exception as exc:  # noqa: BLE001 - one bad file must not abort the scan
+        log(f"  ! Conversion failed ({exc})")
+        return None
     if converted_path is None:
+        log("  ! Conversion failed, file rejected")
         return None
 
-    new_rel = entry.rel_path.with_suffix(f".{entry.convert_to}")
+    new_rel = entry.rel_path.with_name(converted_name(entry.rel_path.name, entry.convert_to))
     new_size = converted_path.stat().st_size
-    if new_size > config.max_file_size:
-        log(f"  ! Converted file too large ({new_size / (1024 * 1024):.1f} MB), rejected")
-        return None
-
-    log(f"  → Converted to {new_rel.name}")
-    return FileEntry(
+    action = f"converted .{source_ext} -> .{entry.convert_to}"
+    converted = FileEntry(
         source_path=converted_path,
         rel_path=new_rel,
         size=new_size,
         allowed=True,
-        reason=f"converted from .{source_ext}",
+        reason=action,
+        original_rel_path=entry.rel_path,
+        original_size=entry.size,
+        actions=[action],
     )
+    if new_size > config.max_file_size:
+        converted.allowed = False
+        converted.reason = (
+            f"{action} but size {new_size / (1024 * 1024):.1f} MB > limit {config.max_file_size_mb} MB"
+        )
+        log(f"  ! Converted file too large ({new_size / (1024 * 1024):.1f} MB)")
+        return converted
+
+    log(f"  -> Converted to {new_rel.name}")
+    return converted
 
 
 def _can_try_pdf_compression(entry: FileEntry, config: Config) -> bool:
     """Return True when a rejected entry is an oversized PDF we can try to shrink."""
-    if not config.compress_oversized_pdfs:
+    if not config.compress_oversized_pdfs or entry.blocked:
         return False
 
     ext = PurePosixPath(entry.rel_path).suffix.lower()
@@ -314,10 +349,11 @@ def _try_compress_pdf(
     log: Logger,
 ) -> FileEntry | None:
     """Try to compress an oversized PDF below the configured max file size."""
-    if not convert_dir.exists():
-        convert_dir.mkdir(parents=True, exist_ok=True)
-
-    output_path = convert_dir / f"{PurePosixPath(entry.rel_path).stem}_compressed.pdf"
+    convert_dir.mkdir(parents=True, exist_ok=True)
+    # Unique work folder per file: two PDFs with the same name in different
+    # folders must not overwrite each other.
+    work_dir = Path(tempfile.mkdtemp(dir=convert_dir))
+    output_path = work_dir / f"{PurePosixPath(entry.rel_path).stem}_compressed.pdf"
     log(
         f"Trying PDF compression: {entry.rel_path} "
         f"({entry.size / (1024 * 1024):.1f} MB -> <= {config.max_file_size_mb:.1f} MB)"
@@ -342,12 +378,18 @@ def _try_compress_pdf(
         return None
 
     log(f"  -> PDF compressed successfully ({new_size / (1024 * 1024):.1f} MB)")
+    action = (
+        f"compressed PDF {entry.size / (1024 * 1024):.1f} MB -> {new_size / (1024 * 1024):.1f} MB"
+    )
     return FileEntry(
         source_path=compressed_path,
         rel_path=entry.rel_path,
         size=new_size,
         allowed=True,
-        reason="compressed oversized PDF",
+        reason=action,
+        original_rel_path=entry.original_rel_path or entry.rel_path,
+        original_size=entry.original_size if entry.original_size is not None else entry.size,
+        actions=[*entry.actions, action],
     )
 
 
@@ -359,24 +401,81 @@ def _copy_rejected(entry: FileEntry, rejected_dir: Path, log: Logger) -> None:
     log(f"Rejected: {entry.rel_path} ({entry.reason})")
 
 
-def _write_report(rejected: list[FileEntry], output_dir: Path, log: Logger) -> Path:
-    """Write a CSV report listing all rejected files."""
+def _csv_safe(value: object) -> object:
+    """Neutralize spreadsheet formula injection in text cells (e.g. file names)."""
+    if isinstance(value, str) and value.startswith(("=", "+", "-", "@")):
+        return "'" + value
+    return value
+
+
+def _split_rel(rel: PurePosixPath) -> tuple[str, str, str]:
+    """Return (file name, extension, parent folder) for a relative path."""
+    posix = PurePosixPath(rel)
+    ext = posix.suffix.lstrip(".").lower() or "(no extension)"
+    parent = str(posix.parent)
+    return posix.name, ext, "" if parent == "." else parent
+
+
+def _write_report(
+    rejected: list[FileEntry],
+    transformed: list[FileEntry],
+    output_dir: Path,
+    log: Logger,
+) -> Path:
+    """Write a CSV report of rejected files and of converted/compressed files."""
+    mb = 1024 * 1024
     report_path = output_dir / "rejects_report.csv"
     with report_path.open("w", encoding="utf-8-sig", newline="") as handle:
         writer = csv.writer(handle, delimiter=";")
-        writer.writerow(["File name", "Format", "Size (MB)", "Size (bytes)", "Original path", "Rejection reason"])
-        for entry in rejected:
-            name = PurePosixPath(entry.rel_path).name
-            ext = PurePosixPath(entry.rel_path).suffix.lstrip(".").lower() or "(no extension)"
-            parent = str(PurePosixPath(entry.rel_path).parent)
-            origin = "" if parent == "." else parent
-            writer.writerow([
+        writer.writerow([
+            "Status",
+            "File name",
+            "Format",
+            "Size (MB)",
+            "Size (bytes)",
+            "Original path",
+            "New file name",
+            "New format",
+            "New size (MB)",
+            "Details",
+        ])
+
+        for entry in transformed:
+            original_rel = entry.original_rel_path or entry.rel_path
+            original_size = entry.original_size if entry.original_size is not None else entry.size
+            name, ext, origin = _split_rel(original_rel)
+            new_name, new_ext, _ = _split_rel(entry.rel_path)
+            labels = []
+            if any(a.startswith("converted") for a in entry.actions):
+                labels.append("Converted")
+            if any(a.startswith("compressed") for a in entry.actions):
+                labels.append("Compressed")
+            writer.writerow([_csv_safe(v) for v in (
+                " + ".join(labels),
                 name,
                 ext,
-                f"{entry.size / (1024 * 1024):.3f}",
+                f"{original_size / mb:.3f}",
+                original_size,
+                origin,
+                new_name,
+                new_ext,
+                f"{entry.size / mb:.3f}",
+                " ; ".join(entry.actions) + " ; included in zip",
+            )])
+
+        for entry in rejected:
+            name, ext, origin = _split_rel(entry.rel_path)
+            writer.writerow([_csv_safe(v) for v in (
+                "Rejected",
+                name,
+                ext,
+                f"{entry.size / mb:.3f}",
                 entry.size,
                 origin,
+                "",
+                "",
+                "",
                 entry.reason,
-            ])
-    log(f"Rejects report written: {report_path.name}")
+            )])
+    log(f"Report written: {report_path.name}")
     return report_path

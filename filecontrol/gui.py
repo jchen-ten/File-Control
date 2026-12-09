@@ -95,7 +95,7 @@ class FileControlApp:
 
         ttk.Checkbutton(
             params,
-            text="Convert unsupported formats (LibreOffice)",
+            text="Convert unsupported formats (archives, e-mails, web pages, macro/template Office files, TSV)",
             variable=self.convert_var,
         ).grid(row=3, column=0, columnspan=4, sticky="w", padx=6, pady=4)
 

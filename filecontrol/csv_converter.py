@@ -9,6 +9,30 @@ from typing import TYPE_CHECKING
 if TYPE_CHECKING:
     from collections.abc import Callable
 
+# Common Windows locations for LibreOffice/OpenOffice.
+_SOFFICE_CANDIDATES = (
+    r"C:\Program Files\LibreOffice\program\soffice.exe",
+    r"C:\Program Files (x86)\LibreOffice\program\soffice.exe",
+    r"C:\Program Files\OpenOffice\program\soffice.exe",
+    r"C:\Program Files (x86)\OpenOffice\program\soffice.exe",
+    r"C:\Program Files\OpenOffice 4\program\soffice.exe",
+    r"C:\Program Files (x86)\OpenOffice 4\program\soffice.exe",
+)
+
+
+def _find_soffice() -> str | None:
+    """Locate the ``soffice`` executable (LibreOffice/OpenOffice), or None."""
+    import shutil
+
+    for name in ("soffice", "soffice.exe"):
+        found = shutil.which(name)
+        if found:
+            return found
+    for candidate in _SOFFICE_CANDIDATES:
+        if Path(candidate).is_file():
+            return candidate
+    return None
+
 
 class CSVConversionError(Exception):
     """Base exception for CSV conversion operations."""
@@ -241,9 +265,7 @@ class CSVConverter:
 
     def _libreoffice_convert(self, source_file: str, target_format: str, output_file: str) -> None:
         """Convert between spreadsheet formats using LibreOffice headless mode."""
-        from .converter import find_soffice
-
-        soffice = find_soffice()
+        soffice = _find_soffice()
         if not soffice:
             raise CSVConversionError(
                 "LibreOffice is required for this spreadsheet format. "

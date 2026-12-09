@@ -42,7 +42,13 @@ You can open config.json with Notepad to adjust:
 
 FORMAT CONVERSION (optional)
 ----------------------------
-Converting OpenOffice formats (.odt, .ods, .odp...) to Office
-formats (.docx, .xlsx, .pptx) requires LibreOffice installed on
-the machine. Without LibreOffice, those files are simply rejected.
-Download: https://www.libreoffice.org/
+The following formats are converted automatically (no other
+software needed), if the target format is allowed:
+  - .tar, .tar.gz, .tgz, .gz, .bz2, .xz      -> .zip
+  - .docm, .dotx, .dotm                       -> .docx (macros removed)
+  - .xlsm, .xltx, .xltm                       -> .xlsx (macros removed)
+  - .pptm, .potx, .potm, .ppsx, .ppsm         -> .pptx (macros removed)
+  - .tsv                                      -> .csv
+  - .msg, .eml, .mhtml, .mht, .html, .htm     -> .pdf (text only)
+Other unsupported formats (.odt, .ods, .odp, .rtf, .doc, .xls,
+.ppt...) are not converted and are rejected.

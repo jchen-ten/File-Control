@@ -155,5 +155,201 @@ class DestinationPathTests(unittest.TestCase):
             self.assertEqual(Path(txt_path).read_text(encoding="utf-8"), "Name,Value\nAlpha,123\n")
 
 
+class ScanConversionFlowTests(unittest.TestCase):
+    def _run(self, root: Path, config: Config):
+        from filecontrol.processor import ProcessSession
+
+        session = ProcessSession(root / "input", root / "out", config)
+        try:
+            session.analyze()
+            report = (root / "out" / "rejects_report.csv").read_text(encoding="utf-8-sig")
+            return session, report
+        finally:
+            session.close()
+
+    def test_tar_gz_is_converted_and_reported(self) -> None:
+        import tarfile
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            (root / "input").mkdir()
+            payload = root / "payload.txt"
+            payload.write_text("some useful content", encoding="utf-8")
+            with tarfile.open(root / "input" / "bundle.tar.gz", "w:gz") as archive:
+                archive.add(payload, arcname="payload.txt")
+
+            session, report = self._run(root, Config(allowed_extensions=["zip", "txt"]))
+
+            self.assertEqual([str(e.rel_path) for e in session.accepted], ["bundle.zip"])
+            self.assertEqual(session.summary.converted_files, 1)
+            self.assertIn("Converted;bundle.tar.gz;gz", report)
+            self.assertIn("bundle.zip", report)
+
+    def test_converted_pdf_too_large_is_then_compressed(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            (root / "input").mkdir()
+            (root / "input" / "mail.msg").write_bytes(b"x" * 100)
+
+            def fake_convert(source, target, work_dir, log):
+                out = Path(work_dir) / "mail.pdf"
+                out.write_bytes(b"%PDF" + b"0" * 4000)
+                return out
+
+            def fake_compress(source_pdf, output_pdf, max_size_mb, log):
+                Path(output_pdf).write_bytes(b"%PDF" + b"0" * 100)
+                return Path(output_pdf), True
+
+            config = Config(allowed_extensions=["pdf"], max_file_size_mb=0.002)
+            with patch("filecontrol.processor.convert_file", side_effect=fake_convert), \
+                 patch("filecontrol.processor.compress_pdf_under_size", side_effect=fake_compress):
+                session, report = self._run(root, config)
+
+            self.assertEqual([str(e.rel_path) for e in session.accepted], ["mail.pdf"])
+            self.assertEqual(session.summary.converted_files, 1)
+            self.assertEqual(session.summary.compressed_files, 1)
+            self.assertIn("Converted + Compressed;mail.msg;msg", report)
+
+    def test_failed_conversion_is_rejected_with_reason(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            (root / "input").mkdir()
+            (root / "input" / "doc.docm").write_bytes(b"x" * 100)
+
+            with patch("filecontrol.processor.convert_file", return_value=None):
+                session, report = self._run(root, Config(allowed_extensions=["docx"]))
+
+            self.assertEqual(len(session.rejected), 1)
+            self.assertTrue((root / "out" / "rejected" / "doc.docm").exists())
+            self.assertIn("Rejected;doc.docm", report)
+            self.assertIn("conversion to .docx failed", report)
+
+    def test_opendocument_is_not_converted(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            (root / "input").mkdir()
+            (root / "input" / "doc.odt").write_bytes(b"x" * 100)
+
+            session, report = self._run(root, Config(allowed_extensions=["docx"]))
+
+            self.assertEqual(session.summary.converted_files, 0)
+            self.assertEqual(len(session.rejected), 1)
+            self.assertIn("Rejected;doc.odt", report)
+            self.assertNotIn("conversion to", report)
+
+    def test_tar_path_traversal_is_blocked(self) -> None:
+        import io
+        import tarfile
+
+        from filecontrol.converter import convert_archive_to_zip
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            evil = root / "evil.tar.gz"
+            with tarfile.open(evil, "w:gz") as archive:
+                info = tarfile.TarInfo("../escape.txt")
+                info.size = 4
+                archive.addfile(info, io.BytesIO(b"evil"))
+            work = root / "work"
+            work.mkdir()
+
+            self.assertIsNone(convert_archive_to_zip(evil, work))
+            self.assertFalse((root / "escape.txt").exists())
+
+
+class PythonConverterTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self._tmp.name)
+        self.work = self.root / "work"
+        self.work.mkdir()
+
+    def tearDown(self) -> None:
+        self._tmp.cleanup()
+
+    def test_xlsm_becomes_macro_free_xlsx(self) -> None:
+        import zipfile
+
+        from filecontrol.converter import convert_file
+
+        source = self.root / "book.xlsm"
+        with zipfile.ZipFile(source, "w") as package:
+            package.writestr(
+                "[Content_Types].xml",
+                '<?xml version="1.0"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">'
+                '<Default Extension="bin" ContentType="application/vnd.ms-office.vbaProject"/>'
+                '<Override PartName="/xl/workbook.xml" '
+                'ContentType="application/vnd.ms-excel.sheet.macroEnabled.main+xml"/></Types>',
+            )
+            package.writestr(
+                "xl/_rels/workbook.xml.rels",
+                '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+                '<Relationship Id="rId1" Type="x/worksheet" Target="worksheets/sheet1.xml"/>'
+                '<Relationship Id="rId9" Type="x/vbaProject" Target="vbaProject.bin"/></Relationships>',
+            )
+            package.writestr("xl/workbook.xml", "<workbook/>")
+            package.writestr("xl/vbaProject.bin", b"macro")
+
+        result = convert_file(source, "xlsx", self.work)
+
+        self.assertIsNotNone(result)
+        self.assertEqual(result.name, "book.xlsx")
+        with zipfile.ZipFile(result) as package:
+            names = package.namelist()
+            types = package.read("[Content_Types].xml").decode()
+            rels = package.read("xl/_rels/workbook.xml.rels").decode()
+        self.assertNotIn("xl/vbaProject.bin", names)
+        self.assertIn("spreadsheetml.sheet.main+xml", types)
+        self.assertNotIn("vbaProject", types)
+        self.assertNotIn("vbaProject", rels)
+        self.assertIn("worksheets/sheet1.xml", rels)
+
+    def test_tsv_becomes_csv(self) -> None:
+        from filecontrol.converter import convert_file
+
+        source = self.root / "data.tsv"
+        source.write_text("Name\tCity\nAlpha\tParis, FR\n", encoding="utf-8")
+
+        result = convert_file(source, "csv", self.work)
+
+        self.assertEqual(result.read_bytes().decode("utf-8-sig"), 'Name,City\r\nAlpha,"Paris, FR"\r\n')
+
+    def test_eml_and_html_become_pdf(self) -> None:
+        try:
+            import pypdf
+            import reportlab  # noqa: F401
+        except ImportError:
+            self.skipTest("PDF dependencies are not installed")
+
+        from filecontrol.converter import convert_file
+
+        eml = self.root / "mail.eml"
+        eml.write_bytes(
+            b"Subject: Tender update\r\nFrom: a@example.com\r\nTo: b@example.com\r\n"
+            b"Content-Type: text/plain; charset=utf-8\r\n\r\nPlease review <the> offer.\r\n"
+        )
+        page = self.root / "page.html"
+        page.write_text(
+            "<html><head><title>Spec</title><script>var x=1;</script></head>"
+            "<body><h1>Scope</h1><p>Steel &amp; concrete</p></body></html>",
+            encoding="utf-8",
+        )
+
+        for source, expected in ((eml, ["Tender update", "Please review <the> offer."]),
+                                 (page, ["Spec", "Steel & concrete"])):
+            result = convert_file(source, "pdf", self.work / source.stem)
+            self.assertIsNotNone(result, source.name)
+            text = "\n".join(p.extract_text() or "" for p in pypdf.PdfReader(str(result)).pages)
+            for snippet in expected:
+                self.assertIn(snippet, text)
+            self.assertNotIn("var x", text)
+
+    def test_libreoffice_only_formats_are_not_offered(self) -> None:
+        from filecontrol.converter import target_for
+
+        for name in ("doc.odt", "sheet.ods", "slides.odp", "text.rtf", "old.doc", "book.xlsb"):
+            self.assertEqual(target_for(name, {"docx", "xlsx", "pptx", "pdf"}), "", name)
+
+
 if __name__ == "__main__":
     unittest.main()

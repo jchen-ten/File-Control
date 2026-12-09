@@ -6,7 +6,7 @@ import os
 import shutil
 import tempfile
 import zipfile
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 from typing import Callable, Iterator
 
@@ -34,6 +34,13 @@ class FileEntry:
     allowed: bool
     reason: str = ""
     convert_to: str = ""  # target extension if a conversion is possible
+    # True when the file must stay rejected whatever happens (junk file,
+    # folder too deep, corrupted archive...): no conversion/compression.
+    blocked: bool = False
+    # Set on entries produced by a conversion or a PDF compression.
+    original_rel_path: PurePosixPath | None = None
+    original_size: int | None = None
+    actions: list[str] = field(default_factory=list)
 
 
 def safe_extract(zip_path: Path, dest_dir: Path) -> None:
@@ -89,9 +96,11 @@ def _classify(path: Path, rel_path: PurePosixPath, config: Config) -> FileEntry:
             f"size {size / (1024 * 1024):.1f} MB > limit {config.max_file_size_mb} MB"
         )
 
-    # A conversion is only offered if the format is the only problem.
+    # A conversion is offered whenever the format is the problem (even if the
+    # file is also oversized: the converted file may fit, and a converted PDF
+    # can still be compressed afterwards).
     convert_to = ""
-    if config.convert_unsupported and not format_ok and size_ok and not is_junk:
+    if config.convert_unsupported and not format_ok and not is_junk:
         convert_to = target_for(path.name, allowed_exts)
 
     return FileEntry(
@@ -101,6 +110,7 @@ def _classify(path: Path, rel_path: PurePosixPath, config: Config) -> FileEntry:
         allowed=not reasons,
         reason=" ; ".join(reasons),
         convert_to=convert_to,
+        blocked=is_junk,
     )
 
 
@@ -109,6 +119,7 @@ def _reject_file(path: Path, rel_path: PurePosixPath, config: Config, reason: st
     entry = _classify(path, rel_path, config)
     entry.allowed = False
     entry.convert_to = ""
+    entry.blocked = True
     entry.reason = f"{reason} ; {entry.reason}" if entry.reason else reason
     return entry
 
@@ -193,6 +204,7 @@ def _walk(
                     log(f"  ! ZIP contains files already present in this folder, rejected as duplicate")
                     entry = _classify(item, rel, config)
                     entry.allowed = False
+                    entry.blocked = True
                     entry.reason = (entry.reason + " ; " if entry.reason else "") + "contains duplicate extracted content"
                     yield entry
                     continue
@@ -203,6 +215,7 @@ def _walk(
                     log(f"  ! Corrupted or unreadable zip ({exc}), treated as a rejected file")
                     entry = _classify(item, rel, config)
                     entry.allowed = False
+                    entry.blocked = True
                     entry.reason = (entry.reason + " ; " if entry.reason else "") + "corrupted or unreadable archive"
                     yield entry
                     continue

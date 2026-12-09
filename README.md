@@ -20,8 +20,8 @@ The processing runs in **two steps**:
    analyzed in turn). For each file:
    - unsupported format **or** size above the limit → listed as rejected and copied
      into `rejected/` (the original tree structure is preserved);
-   - if only the format is unsupported and a conversion is possible (e.g. OpenOffice
-     → Office), the file is converted and accepted;
+   - if only the format is unsupported and a conversion is possible (see
+     *Format conversion* below), the file is converted and accepted;
    - otherwise → added to the compression queue.
 2. **Confirmation** — the program shows the list of unsupported files and asks
    whether to create the archives.
@@ -125,8 +125,17 @@ A CSV file (delimiter `;`, UTF-8 with BOM for Excel) listing each rejected file 
 
 ## Format conversion (optional)
 
-Converting OpenOffice formats (`.odt`, `.ods`, `.odp`, …) to Office formats
-(`.docx`, `.xlsx`, `.pptx`) requires **LibreOffice** installed on the machine
-(the `soffice` executable). Without it, those files are simply rejected.
+File Control converts the following formats, with no external software required
+(the target format must be in `allowed_extensions`):
 
-No other external dependency: everything relies on the Python 3.10+ standard library.
+| Source | Target |
+| --- | --- |
+| `.tar`, `.tar.gz`, `.tgz`, `.gz`, `.bz2`, `.xz`, … | `.zip` |
+| `.docm`, `.dotx`, `.dotm` | `.docx` (macros removed) |
+| `.xlsm`, `.xltx`, `.xltm` | `.xlsx` (macros removed) |
+| `.pptm`, `.potx`, `.potm`, `.ppsx`, `.ppsm` | `.pptx` (macros removed) |
+| `.tsv` | `.csv` |
+| `.msg`, `.eml`, `.mhtml`, `.mht`, `.html`, `.htm` | `.pdf` (text rendering) |
+
+Other unsupported formats (OpenDocument, RTF, legacy `.doc`/`.xls`/`.ppt`, …) are
+not converted and are rejected.
