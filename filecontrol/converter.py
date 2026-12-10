@@ -11,8 +11,11 @@ import bz2
 import csv
 import gzip
 import lzma
+import os
 import re
 import shutil
+import subprocess
+import sys
 import tarfile
 import zipfile
 from html.parser import HTMLParser
@@ -59,6 +62,8 @@ CONVERSIONS: dict[str, str] = {
     "tgz": "zip",
     "tbz": "zip",
     "txz": "zip",
+    "7z": "zip",
+    "rar": "zip",
 }
 
 # Office Open XML variants (macro-enabled, template, slideshow) that can be
@@ -87,7 +92,7 @@ _EMAIL_SOURCES = {"eml", "mhtml", "mht"}
 _HTML_SOURCES = {"html", "htm"}
 
 _ARCHIVE_SUFFIXES = (".tar.gz", ".tar.bz2", ".tar.xz", ".tgz", ".tbz", ".txz")
-_SUPPORTED_ARCHIVE_TYPES = {"gz", "bz2", "xz", "tar", "tgz", "tbz", "txz"}
+_SUPPORTED_ARCHIVE_TYPES = {"gz", "bz2", "xz", "tar", "tgz", "tbz", "txz", "7z", "rar"}
 _UNSUPPORTED_ARCHIVE_TYPES = {"7z", "rar"}
 
 
@@ -157,11 +162,9 @@ def _zip_dir_contents(source_dir: Path, zip_path: Path) -> None:
 
 
 def convert_archive_to_zip(source_path: Path, work_dir: Path, log: Logger | None = None) -> Path | None:
-    """Convert archive formats that Python can safely expand into a standard zip archive."""
+    """Convert supported archive formats into a standard ZIP archive."""
     log = log or (lambda _msg: None)
     lower = source_path.name.lower()
-    if any(lower.endswith(suffix) for suffix in (".7z", ".rar")):
-        return None
 
     target_name = source_path.name
     if lower.endswith(".tar.gz"):
@@ -170,13 +173,15 @@ def convert_archive_to_zip(source_path: Path, work_dir: Path, log: Logger | None
         target_name = target_name[:-8] + ".zip"
     elif lower.endswith(".tar.xz"):
         target_name = target_name[:-7] + ".zip"
-    elif lower.endswith((".tgz", ".tbz", ".txz", ".gz", ".bz2", ".xz", ".tar")):
+    elif lower.endswith((".tgz", ".tbz", ".txz", ".gz", ".bz2", ".xz", ".tar", ".7z", ".rar")):
         target_name = target_name.rsplit(".", 1)[0] + ".zip"
     else:
         target_name = source_path.stem + ".zip"
 
     target_path = Path(work_dir) / target_name
     temp_dir = Path(work_dir) / "archive_extract"
+    if temp_dir.exists():
+        shutil.rmtree(temp_dir, ignore_errors=True)
     temp_dir.mkdir(parents=True, exist_ok=True)
     source = long_path(source_path)
     try:
@@ -194,6 +199,9 @@ def convert_archive_to_zip(source_path: Path, work_dir: Path, log: Logger | None
             decompressed_name = source_path.name[:-3]
             with lzma.open(source, "rb") as src, open(temp_dir / decompressed_name, "wb") as dst:
                 shutil.copyfileobj(src, dst)
+        elif lower.endswith((".7z", ".rar")):
+            if not _safe_extract_with_7za(source_path, temp_dir, log):
+                return None
         else:
             return None
 
@@ -608,3 +616,61 @@ def convert_email_to_pdf(source_path: Path, work_dir: Path, log: Logger | None =
         attachments,
     )
     return output_path if output_path.exists() else None
+
+
+def _find_7za() -> str | None:
+    """Locate the bundled 7-Zip command-line extractor, or a system copy."""
+    for name in ("7z", "7z.exe", "7za", "7za.exe"):
+        found = shutil.which(name)
+        if found:
+            return found
+
+    candidates = []
+    meipass = getattr(sys, "_MEIPASS", None)
+    if meipass:
+        candidates.append(Path(meipass) / "7z.exe")
+    candidates.extend([
+        Path(sys.executable).with_name("7z.exe"),
+        Path(__file__).resolve().parent.parent / "tools" / "7z-full" / "7z.exe",
+        Path(__file__).resolve().parent.parent / "tools" / "7za" / "x64" / "7za.exe",
+    ])
+    for candidate in candidates:
+        if candidate.is_file():
+            return str(candidate)
+    return None
+
+
+def _safe_extract_with_7za(source_path: Path, dest_dir: Path, log: Logger) -> bool:
+    """Safely extract a .7z or .rar archive with the bundled 7-Zip executable."""
+    exe = _find_7za()
+    if exe is None:
+        log("  ! .7z/.rar extraction requires the bundled 7-Zip extractor")
+        return False
+
+    dest_dir.mkdir(parents=True, exist_ok=True)
+    try:
+        completed = subprocess.run(
+            [exe, "x", "-y", "-bd", "-bb1", f"-o{dest_dir}", str(source_path)],
+            capture_output=True,
+            timeout=600,
+            check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        log(f"  ! Archive extraction failed ({exc})")
+        return False
+
+    if completed.returncode not in (0, 1):
+        detail = (completed.stderr or completed.stdout).decode("utf-8", "replace").strip()
+        log(f"  ! Archive extraction failed{(': ' + detail) if detail else ''}")
+        return False
+
+    root = dest_dir.resolve()
+    for child in dest_dir.rglob("*"):
+        if child.is_symlink():
+            log(f"  ! Unsafe archive link skipped: {child.name}")
+            return False
+        resolved = child.resolve()
+        if resolved != root and root not in resolved.parents:
+            log(f"  ! Unsafe archive path skipped: {child.name}")
+            return False
+    return True

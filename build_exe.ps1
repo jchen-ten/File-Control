@@ -76,6 +76,8 @@ python -m PyInstaller `
     --noupx `
     --optimize 2 `
     --add-data "config.json;." `
+    --add-binary "tools\7z-full\7z.exe;." `
+    --add-binary "tools\7z-full\7z.dll;." `
     --hidden-import pypdf `
     --exclude-module filecontrol.csv_converter `
     --exclude-module filecontrol.csv_gui `
@@ -117,6 +119,10 @@ Copy-Item -Path "config.json" -Destination "dist\config.json" -Force
 if (Test-Path "USER_GUIDE.txt") {
     Copy-Item -Path "USER_GUIDE.txt" -Destination "dist\README.txt" -Force
 }
+
+# 6. Copy RAR-capable 7-Zip files beside dist executables.
+Copy-Item -Path "tools\7z-full\7z.exe" -Destination "dist\7z.exe" -Force
+Copy-Item -Path "tools\7z-full\7z.dll" -Destination "dist\7z.dll" -Force
 
 Write-Host ""
 Write-Host "Done. Executables available in the 'dist' folder:" -ForegroundColor Green

@@ -136,6 +136,7 @@ File Control converts the following formats, with no external software required
 | `.pptm`, `.potx`, `.potm`, `.ppsx`, `.ppsm` | `.pptx` (macros removed) |
 | `.tsv` | `.csv` |
 | `.msg`, `.eml`, `.mhtml`, `.mht`, `.html`, `.htm` | `.pdf` (text rendering) |
+| `.7z`, `.rar` | `.zip` (full 7-Zip extractor bundled) |
 
 Other unsupported formats (OpenDocument, RTF, legacy `.doc`/`.xls`/`.ppt`, …) are
 not converted and are rejected.

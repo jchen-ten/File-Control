@@ -50,5 +50,6 @@ software needed), if the target format is allowed:
   - .pptm, .potx, .potm, .ppsx, .ppsm         -> .pptx (macros removed)
   - .tsv                                      -> .csv
   - .msg, .eml, .mhtml, .mht, .html, .htm     -> .pdf (text only)
+  - .7z, .rar                                 -> .zip (full 7-Zip extractor bundled)
 Other unsupported formats (.odt, .ods, .odp, .rtf, .doc, .xls,
 .ppt...) are not converted and are rejected.

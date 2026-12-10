@@ -34,7 +34,6 @@ missing module named multiprocessing.get_start_method - imported by multiprocess
 missing module named pyimod02_importers - imported by C:\Users\jchen2\AppData\Roaming\Python\Python314\site-packages\PyInstaller\hooks\rthooks\pyi_rth_pkgutil.py (delayed)
 missing module named numpy - imported by PIL._typing (conditional, optional)
 missing module named defusedxml - imported by PIL.Image (delayed, optional)
-missing module named brotli - imported by pypdf.filters (delayed)
 missing module named bidi - imported by pypdf.generic._appearance_stream (optional)
 missing module named arabic_reshaper - imported by pypdf.generic._appearance_stream (optional)
 missing module named 'fontTools.ttLib' - imported by pypdf.generic._font (conditional, optional)

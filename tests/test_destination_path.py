@@ -3,6 +3,7 @@ import tempfile
 import unittest
 from pathlib import Path, PurePosixPath
 from unittest.mock import patch
+import zipfile
 
 from filecontrol.config import Config
 from filecontrol.packer import pack
@@ -30,8 +31,8 @@ class DestinationPathTests(unittest.TestCase):
         self.assertEqual(target_for("archive.gz", {"zip"}), "zip")
         self.assertEqual(target_for("data.bz2", {"zip"}), "zip")
         self.assertEqual(target_for("data.xz", {"zip"}), "zip")
-        self.assertEqual(target_for("archive.7z", {"zip"}), "")
-        self.assertEqual(target_for("archive.rar", {"zip"}), "")
+        self.assertEqual(target_for("archive.7z", {"zip"}), "zip")
+        self.assertEqual(target_for("archive.rar", {"zip"}), "zip")
 
     def test_pack_does_not_publish_invalid_archive_when_write_fails(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
@@ -349,6 +350,61 @@ class PythonConverterTests(unittest.TestCase):
 
         for name in ("doc.odt", "sheet.ods", "slides.odp", "text.rtf", "old.doc", "book.xlsb"):
             self.assertEqual(target_for(name, {"docx", "xlsx", "pptx", "pdf"}), "", name)
+
+    def test_7z_is_converted_to_zip(self) -> None:
+        import subprocess
+
+        from filecontrol.converter import _find_7za, convert_file
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            payload = root / "payload.txt"
+            payload.write_text("some 7z content", encoding="utf-8")
+            archive = root / "bundle.7z"
+            extractor = _find_7za()
+            if extractor is None:
+                self.skipTest("The 7-Zip test extractor is unavailable")
+            completed = subprocess.run(
+                [extractor, "a", "-t7z", str(archive), str(payload)],
+                capture_output=True,
+                check=False,
+            )
+            if completed.returncode != 0:
+                self.skipTest("The 7-Zip test extractor cannot create a fixture")
+
+            work = root / "work"
+            work.mkdir()
+            result = convert_file(archive, "zip", work)
+
+            self.assertIsNotNone(result)
+            with zipfile.ZipFile(result) as zip_out:
+                self.assertIn("payload.txt", zip_out.namelist())
+
+    def test_rar_conversion_uses_bundled_extractor(self) -> None:
+        import subprocess
+
+        from filecontrol.converter import convert_file
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            source = root / "bundle.rar"
+            source.write_bytes(b"fake rar test")
+            work = root / "work"
+            work.mkdir()
+
+            def fake_run(command, **kwargs):
+                dest_arg = next(a for a in command if a.startswith("-o"))
+                dest = Path(dest_arg[2:])
+                (dest / "payload.txt").write_text("rar content", encoding="utf-8")
+                return subprocess.CompletedProcess(command, 0, b"", b"")
+
+            with patch("filecontrol.converter._find_7za", return_value="7za.exe"), \
+                 patch("filecontrol.converter.subprocess.run", side_effect=fake_run):
+                result = convert_file(source, "zip", work)
+
+            self.assertIsNotNone(result)
+            with zipfile.ZipFile(result) as zip_out:
+                self.assertIn("payload.txt", zip_out.namelist())
 
 
 if __name__ == "__main__":

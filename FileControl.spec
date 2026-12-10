@@ -4,7 +4,7 @@
 a = Analysis(
     ['main.py'],
     pathex=[],
-    binaries=[],
+    binaries=[('tools/7z-full/7z.exe', '.'), ('tools/7z-full/7z.dll', '.')],
     datas=[('config.json', '.')],
     hiddenimports=['pypdf'],
     hookspath=[],
